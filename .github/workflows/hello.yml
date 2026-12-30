@@ -1,0 +1,7 @@
+name: Hello test
+on: workflow_dispatch
+jobs:
+  hi:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hello
