@@ -101,6 +101,9 @@ class AppVm : ViewModel() {
     var msg by mutableStateOf("")
     var need2fa by mutableStateOf(false)
     var me by mutableStateOf<JSONObject?>(null)
+    var live by mutableStateOf<JSONObject?>(null)
+    var liveMsg by mutableStateOf("")
+    var liveBusy by mutableStateOf(false)
 
     init {
         Api.onLoggedOut = { loggedIn = false; me = null }
@@ -141,9 +144,25 @@ class AppVm : ViewModel() {
             val j = Api.call("GET", "/api/clock/me")
             me = j
             if (!j.optBoolean("linked", true)) msg = "Your login is not linked to an employee. Ask your manager."
-            if (j.optString("status", "out") == "out") GeoService.stop(ctx) else GeoService.start(ctx)
+            if (j.optString("status", "out") == "out") { GeoService.stop(ctx); live = null } else { GeoService.start(ctx); loadLive() }
         } catch (e: ApiError) {
             if (e.status != 401) msg = e.message ?: ""
+        }
+    }
+
+    suspend fun loadLive() {
+        try { live = Api.call("GET", "/api/clock/live") } catch (e: ApiError) { }
+    }
+
+    fun sendLive(path: String, text: String, ok: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            liveBusy = true; liveMsg = ""
+            try {
+                live = Api.call("POST", path, JSONObject().put("text", text))
+                liveMsg = ok; onDone()
+            } catch (e: ApiError) {
+                liveMsg = e.message ?: "Could not send. Try again."
+            } finally { liveBusy = false }
         }
     }
 
@@ -167,7 +186,7 @@ class AppVm : ViewModel() {
                 refresh(ctx)
             } catch (e: ApiError) {
                 msg = if (e.body?.has("needDar") == true)
-                    "Write your DAR (Daily Activity Report) before you clock out. DAR is not in the app yet: open app.rosterk.com in your browser, write it, then clock out here."
+                    "Your end-of-shift DAR (Daily Activity Report) is required before you clock out. The full DAR form is not in the app yet: open app.rosterk.com in your browser, submit it, then clock out here."
                 else e.message ?: "Something went wrong."
             } finally { busy = false }
         }
@@ -355,6 +374,7 @@ private fun HomeScreen(vm: AppVm) {
                         vm.msg.contains("not") || vm.msg.contains("Write your DAR") || vm.msg.contains("No ") || vm.msg.contains("Too early")
                     Text(vm.msg, color = if (bad) RED else GREEN, fontWeight = FontWeight.Medium)
                 }
+                LiveCard(vm)
                 Spacer(Modifier.height(18.dp))
                 val ups = me.optJSONArray("ups").objs()
                 if (ups.isNotEmpty()) {
@@ -378,6 +398,86 @@ private fun HomeScreen(vm: AppVm) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LiveCard(vm: AppVm) {
+    val lv = vm.live ?: return
+    val on = lv.optBoolean("on")
+    val chat = lv.optJSONArray("chat").objs()
+    if (!on && chat.isEmpty()) return
+    var dar by remember { mutableStateOf("") }
+    var cm by remember { mutableStateOf("") }
+    val entries = lv.optJSONArray("entries").objs().reversed()
+    val due = lv.optBoolean("due")
+    val brk = lv.optBoolean("brk")
+    val next = lv.optInt("nextIn")
+    if (on) {
+        Spacer(Modifier.height(14.dp))
+        Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(14.dp)).padding(16.dp)) {
+            Text("Hourly DAR entry", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                when {
+                    brk -> "You are on a break. The timer waits for you."
+                    due -> "Your hourly entry is due now."
+                    else -> "Next entry due in about $next min."
+                },
+                color = if (due && !brk) RED else Color(0xFF5D677A), fontWeight = FontWeight.Medium
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = dar, onValueChange = { if (it.length <= 300) dar = it },
+                label = { Text("What did you do or see? (20+ characters)") },
+                modifier = Modifier.fillMaxWidth(), minLines = 2
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { vm.sendLive("/api/clock/live", dar.trim(), "Entry saved.") { dar = "" } },
+                enabled = !vm.liveBusy && dar.trim().length >= 20,
+                shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) { Text("Save entry", fontWeight = FontWeight.Bold) }
+            if (entries.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                for (e in entries.take(6)) {
+                    Text(fmtTime(e.optString("at")) + "  " + e.optString("text"), color = Color(0xFF44506A), modifier = Modifier.padding(vertical = 3.dp))
+                }
+            }
+        }
+    }
+    if (chat.isNotEmpty() || on) {
+        Spacer(Modifier.height(14.dp))
+        Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(14.dp)).padding(16.dp)) {
+            Text("Messages", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            if (chat.isEmpty()) Text("No messages yet.", color = Color(0xFF5D677A))
+            for (c in chat.takeLast(12)) {
+                val mine = c.optString("from") == "o"
+                Text(
+                    (if (mine) "You" else c.optString("who").ifEmpty { "Supervisor" }) + "  " + fmtTime(c.optString("at")),
+                    fontSize = 12.sp, color = Color(0xFF5D677A)
+                )
+                Text(c.optString("text"), color = if (mine) Color(0xFF1F3A68) else Color(0xFF11151F), modifier = Modifier.padding(bottom = 6.dp))
+            }
+            if (on) {
+                OutlinedTextField(
+                    value = cm, onValueChange = { if (it.length <= 300) cm = it },
+                    label = { Text("Message to your supervisor") }, modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { vm.sendLive("/api/clock/live/chat", cm.trim(), "Message sent.") { cm = "" } },
+                    enabled = !vm.liveBusy && cm.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(46.dp)
+                ) { Text("Send", fontWeight = FontWeight.Bold) }
+            }
+        }
+    }
+    if (vm.liveMsg.isNotEmpty()) {
+        Spacer(Modifier.height(6.dp))
+        val good = vm.liveMsg == "Entry saved." || vm.liveMsg == "Message sent."
+        Text(vm.liveMsg, color = if (good) GREEN else RED, fontWeight = FontWeight.Medium)
     }
 }
 
