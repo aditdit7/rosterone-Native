@@ -109,21 +109,29 @@ class AppVm : ViewModel() {
         Api.onLoggedOut = { loggedIn = false; me = null }
     }
 
-    fun login(company: String, user: String, pw: String, code: String) {
+    var wsName by mutableStateOf(Api.workspaceName)
+    var choose by mutableStateOf<List<Pair<String, String>>?>(null)
+    var showSwitch by mutableStateOf(false)
+    var askPw by mutableStateOf<Pair<String, String>?>(null)
+    private var pendUser = ""; private var pendPw = ""
+    private var pendCo: Pair<String, String>? = null
+
+    /** Sign in. The server says which workspace(s) this email belongs to; no company code is typed. */
+    fun login(user: String, pw: String, code: String) {
         viewModelScope.launch {
             busy = true; msg = ""
             try {
-                val body = JSONObject().put("company", company.trim().lowercase()).put("username", user.trim()).put("password", pw)
-                if (code.isNotBlank()) body.put("code", code.trim())
-                val j = Api.call("POST", "/api/login", body)
-                if (j.optString("role") != "employee") {
-                    try { Api.call("POST", "/api/logout") } catch (e: Exception) { }
-                    Api.clearSession()
-                    msg = "This app is for employees. Managers and admins use app.rosterk.com in a browser."
-                } else {
-                    Api.company = company.trim().lowercase(); Api.username = user.trim()
-                    need2fa = false; loggedIn = true
+                val p = pendCo
+                if (p != null) { doLogin(p.first, p.second, Api.workspaces, user, pw, code); return@launch }
+                val list: List<Pair<String, String>> = try {
+                    val r = Api.call("POST", "/api/app/workspaces", JSONObject().put("username", user.trim()).put("password", pw))
+                    if (!r.optBoolean("multi")) listOf("" to "")
+                    else r.optJSONArray("list").objs().map { it.getString("id") to it.getString("name") }
+                } catch (e: ApiError) {
+                    if (e.status == 404) listOf("" to "") else throw e
                 }
+                if (list.size == 1) doLogin(list[0].first, list[0].second, list, user, pw, code)
+                else { pendUser = user.trim(); pendPw = pw; Api.workspaces = list; choose = list }
             } catch (e: ApiError) {
                 need2fa = e.body?.optBoolean("need2fa") == true
                 msg = e.message ?: "Could not sign in."
@@ -131,15 +139,85 @@ class AppVm : ViewModel() {
         }
     }
 
+    fun pick(co: String, name: String) {
+        viewModelScope.launch {
+            busy = true; msg = ""
+            try { doLogin(co, name, Api.workspaces, pendUser, pendPw, "") }
+            catch (e: ApiError) { need2fa = e.body?.optBoolean("need2fa") == true; msg = e.message ?: "Could not sign in." }
+            finally { busy = false }
+        }
+    }
+
+    private suspend fun doLogin(co: String, name: String, all: List<Pair<String, String>>, user: String, pw: String, code: String) {
+        val prev = Api.company
+        Api.company = co
+        try {
+            val body = JSONObject().put("company", co).put("username", user.trim()).put("password", pw)
+            if (code.isNotBlank()) body.put("code", code.trim())
+            val j = Api.call("POST", "/api/login", body)
+            if (j.optString("role") != "employee") {
+                try { Api.call("POST", "/api/logout") } catch (e: Exception) { }
+                Api.clearSession(); Api.company = prev
+                msg = "This app is for employees. Managers and admins use app.rosterk.com in a browser."
+                return
+            }
+            Api.username = user.trim(); Api.workspaceName = name; Api.workspaces = all
+            wsName = name; need2fa = false; pendCo = null; choose = null; pendPw = ""; askPw = null
+            loggedIn = true
+        } catch (e: ApiError) {
+            Api.company = prev
+            if (e.body?.optBoolean("need2fa") == true) pendCo = co to name
+            throw e
+        }
+    }
+
+    /** Change workspace: only while clocked out. Uses the saved sign-in for that workspace, or asks for the password once. */
+    fun switchTo(ctx: Context, co: String, name: String) {
+        viewModelScope.launch {
+            showSwitch = false; msg = ""
+            if (co == Api.company) return@launch
+            if (me?.optString("status", "out") != "out") { msg = "Clock out before you change workspace."; return@launch }
+            val prev = Api.company
+            Api.company = co
+            if (Api.hasSession) {
+                try {
+                    val j = Api.call("GET", "/api/clock/me", quiet401 = true)
+                    Api.workspaceName = name; wsName = name; me = j; live = null
+                    GeoService.stop(ctx); refresh(ctx); return@launch
+                } catch (e: ApiError) {
+                    if (e.status != 401) { Api.company = prev; msg = e.message ?: "Could not change workspace."; return@launch }
+                }
+            }
+            Api.company = prev
+            askPw = co to name
+        }
+    }
+
+    fun confirmPw(pw: String, code: String) {
+        val a = askPw ?: return
+        viewModelScope.launch {
+            busy = true; msg = ""
+            try {
+                doLogin(a.first, a.second, Api.workspaces, Api.username, pw, code)
+                me = null; live = null; refreshAsyncNow()
+            } catch (e: ApiError) { need2fa = e.body?.optBoolean("need2fa") == true; msg = e.message ?: "Could not sign in." }
+            finally { busy = false }
+        }
+    }
+
+    private var ctxRef: Context? = null
+    private suspend fun refreshAsyncNow() { ctxRef?.let { refresh(it) } }
+
     fun logout(ctx: Context) {
         viewModelScope.launch {
             try { Api.call("POST", "/api/logout") } catch (e: Exception) { }
-            Api.clearSession(); GeoService.stop(ctx)
-            loggedIn = false; me = null; msg = ""
+            Api.forgetAll(); GeoService.stop(ctx)
+            loggedIn = false; me = null; msg = ""; wsName = ""; choose = null; pendCo = null; askPw = null
         }
     }
 
     suspend fun refresh(ctx: Context) {
+        ctxRef = ctx
         try {
             val j = Api.call("GET", "/api/clock/me")
             me = j
@@ -210,7 +288,6 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun LoginScreen(vm: AppVm) {
-    var company by remember { mutableStateOf(Api.company) }
     var user by remember { mutableStateOf(Api.username) }
     var pw by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
@@ -221,9 +298,22 @@ private fun LoginScreen(vm: AppVm) {
         Text("Rosterk", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = NAVY)
         Text("Employee time clock", color = Color(0xFF5D677A))
         Spacer(Modifier.height(24.dp))
-        OutlinedTextField(company, { company = it }, label = { Text("Company code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        val ch = vm.choose
+        if (ch != null) {
+            Text("Choose your workspace", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
+            for (w in ch) {
+                Button(
+                    onClick = { vm.pick(w.first, w.second) }, enabled = !vm.busy,
+                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().height(54.dp)
+                ) { Text(w.second.ifEmpty { w.first }, fontSize = 17.sp) }
+                Spacer(Modifier.height(8.dp))
+            }
+            if (vm.msg.isNotEmpty()) Text(vm.msg, color = RED)
+            TextButton(onClick = { vm.choose = null; vm.msg = "" }) { Text("Back") }
+            return@Column
+        }
+        OutlinedTextField(user, { user = it }, label = { Text("Email or username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             pw, { pw = it }, label = { Text("Password") }, singleLine = true,
@@ -244,12 +334,12 @@ private fun LoginScreen(vm: AppVm) {
         }
         Spacer(Modifier.height(16.dp))
         Button(
-            onClick = { vm.login(company, user, pw, code) },
-            enabled = !vm.busy && company.isNotBlank() && user.isNotBlank() && pw.isNotEmpty(),
+            onClick = { vm.login(user, pw, code) },
+            enabled = !vm.busy && user.isNotBlank() && pw.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().height(52.dp)
         ) { if (vm.busy) CircularProgressIndicator(Modifier.height(22.dp), color = Color.White, strokeWidth = 2.dp) else Text("Sign in", fontSize = 17.sp) }
         Spacer(Modifier.height(12.dp))
-        Text("Your employer gives you the company code, username and password.", color = Color(0xFF5D677A), fontSize = 13.sp)
+        Text("Sign in with the email and password for your Rosterk account.", color = Color(0xFF5D677A), fontSize = 13.sp)
     }
 }
 
@@ -319,6 +409,51 @@ private fun HomeScreen(vm: AppVm) {
         )
     }
 
+    if (vm.showSwitch) {
+        AlertDialog(
+            onDismissRequest = { vm.showSwitch = false },
+            title = { Text("Change workspace") },
+            text = {
+                Column {
+                    for (w in Api.workspaces) {
+                        val cur = w.first == Api.company
+                        TextButton(onClick = { vm.switchTo(ctx, w.first, w.second) }, modifier = Modifier.fillMaxWidth()) {
+                            Text((if (cur) "✓  " else "") + w.second.ifEmpty { w.first }, fontSize = 17.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.showSwitch = false }) { Text("Close") } }
+        )
+    }
+    val ap = vm.askPw
+    if (ap != null) {
+        var pw2 by remember { mutableStateOf("") }
+        var c2 by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { vm.askPw = null; vm.msg = "" },
+            title = { Text(ap.second.ifEmpty { "Workspace" }) },
+            text = {
+                Column {
+                    Text("Enter your password to open this workspace.")
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        pw2, { pw2 = it }, label = { Text("Password") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    if (vm.need2fa) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(c2, { c2 = it }, label = { Text("6-digit code") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    }
+                    if (vm.msg.isNotEmpty()) { Spacer(Modifier.height(6.dp)); Text(vm.msg, color = RED) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.confirmPw(pw2, c2) }, enabled = !vm.busy && pw2.isNotEmpty()) { Text("Open") } },
+            dismissButton = { TextButton(onClick = { vm.askPw = null; vm.msg = "" }) { Text("Cancel") } }
+        )
+    }
+
     fun tap(kind: String) {
         val ob = me?.optBoolean("ob") == true
         val needLoc = kind == "in" || kind == "out" || ((kind == "pstart" || kind == "pend") && ob)
@@ -330,7 +465,11 @@ private fun HomeScreen(vm: AppVm) {
             Modifier.fillMaxWidth().background(NAVY).padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Rosterk", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text("Rosterk", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                if (vm.wsName.isNotEmpty()) Text(vm.wsName, color = Color(0xFFC9D3E6), fontSize = 13.sp)
+            }
+            if (Api.workspaces.size > 1) TextButton(onClick = { vm.showSwitch = true }) { Text("Change workspace", color = Color.White) }
             TextButton(onClick = { vm.logout(ctx) }) { Text("Log out", color = Color.White) }
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
