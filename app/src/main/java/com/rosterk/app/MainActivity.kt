@@ -10,6 +10,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -207,6 +216,15 @@ class AppVm : ViewModel() {
 
     private var ctxRef: Context? = null
     private suspend fun refreshAsyncNow() { ctxRef?.let { refresh(it) } }
+
+    fun confirmShift(ctx: Context, id: String) {
+        viewModelScope.launch {
+            busy = true; msg = ""
+            try { Api.call("POST", "/api/clock/confirm", JSONObject().put("id", id)); msg = "Shift confirmed."; refresh(ctx) }
+            catch (e: ApiError) { msg = e.message ?: "Could not confirm." }
+            finally { busy = false }
+        }
+    }
 
     fun logout(ctx: Context) {
         viewModelScope.launch {
@@ -460,85 +478,71 @@ private fun HomeScreen(vm: AppVm) {
         if (needLoc && !Loc.granted(ctx)) { pending = kind; showDisc = true } else vm.punch(ctx, kind)
     }
 
-    Column(Modifier.fillMaxSize()) {
+    var tab by remember { mutableStateOf(0) }
+    val ups0 = me?.optJSONArray("ups").objs()
+    val alertCount = (me?.optJSONArray("notices").objs().size) + ups0.count { it.optString("cf") != "ok" }
+    var menu by remember { mutableStateOf(false) }
+    var chatInfo by remember { mutableStateOf(false) }
+    if (chatInfo) {
+        AlertDialog(
+            onDismissRequest = { chatInfo = false },
+            title = { Text("WorkChat") },
+            text = { Text("Company WorkChat is not in the app yet. For now, open app.rosterk.com in your browser to use WorkChat. Messages to your supervisor during a shift are on the Home screen.") },
+            confirmButton = { TextButton(onClick = { chatInfo = false }) { Text("OK") } }
+        )
+    }
+
+    Column(Modifier.fillMaxSize().background(PAGE)) {
         Row(
-            Modifier.fillMaxWidth().background(NAVY).padding(horizontal = 16.dp, vertical = 14.dp),
+            Modifier.fillMaxWidth().background(BLUE).padding(horizontal = 8.dp).height(62.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f)) {
-                Text("Rosterk", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                if (vm.wsName.isNotEmpty()) Text(vm.wsName, color = Color(0xFFC9D3E6), fontSize = 13.sp)
+            Box(Modifier.padding(start = 4.dp).size(42.dp).background(Color.White, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                Text("RK", color = NAVY, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
             }
-            if (Api.workspaces.size > 1) TextButton(onClick = { vm.showSwitch = true }) { Text("Change workspace", color = Color.White) }
-            TextButton(onClick = { vm.logout(ctx) }) { Text("Log out", color = Color.White) }
+            Spacer(Modifier.weight(1f))
+            @Composable
+            fun TabBtn(i: Int, icon: String, label: String, badge: Int = 0, onClick: () -> Unit) {
+                Column(
+                    Modifier.clickable { onClick() }.padding(horizontal = 7.dp).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+                ) {
+                    Box {
+                        Text(icon, fontSize = 20.sp, color = Color.White)
+                        if (badge > 0) Box(
+                            Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-2).dp).background(Color(0xFFD64545), RoundedCornerShape(9.dp)).padding(horizontal = 5.dp)
+                        ) { Text("$badge", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                    }
+                    Text(label, fontSize = 11.sp, color = Color.White, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal)
+                    Box(Modifier.padding(top = 2.dp).height(3.dp).width(34.dp).background(if (tab == i) Color.White else Color.Transparent))
+                }
+            }
+            TabBtn(0, "\u2302", "Home") { tab = 0 }
+            TabBtn(1, "\u25F7", "Attendance") { tab = 1 }
+            TabBtn(2, "\uD83D\uDD14", "Alerts", alertCount) { tab = 2 }
+            TabBtn(3, "\uD83D\uDCAC", "WorkChat") { chatInfo = true }
+            Box {
+                TextButton(onClick = { menu = true }) { Text("\u22EE", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = false; vm.refreshAsync(ctx) })
+                    if (Api.workspaces.size > 1) DropdownMenuItem(text = { Text("Change workspace") }, onClick = { menu = false; vm.showSwitch = true })
+                    DropdownMenuItem(text = { Text("Sign out") }, onClick = { menu = false; vm.logout(ctx) })
+                }
+            }
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)) {
             if (me == null) {
                 Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 if (vm.msg.isNotEmpty()) Text(vm.msg, color = RED)
-            } else {
-                val status = me.optString("status", "out")
-                Text("Hi, " + me.optString("name"), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
-                Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(14.dp)).padding(16.dp)) {
-                    Text(
-                        mapOf(
-                            "in" to "You are clocked in.", "out" to "You are clocked out.",
-                            "break" to "You are on your break.", "pbreak" to "You are on your paid break."
-                        )[status] ?: "",
-                        fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
-                        color = if (status == "out") Color(0xFF44506A) else GREEN
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(siteLine(me, status), color = Color(0xFF5D677A))
-                }
-                Spacer(Modifier.height(14.dp))
-                for (b in buttonsFor(me)) {
-                    Button(
-                        onClick = { tap(b.kind) }, enabled = !vm.busy,
-                        colors = ButtonDefaults.buttonColors(containerColor = b.color),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().height(60.dp)
-                    ) { Text(b.label, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.height(10.dp))
-                }
-                if (vm.busy) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.height(20.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.padding(4.dp))
-                        Text(vm.msg.ifEmpty { "Please wait…" })
-                    }
-                } else if (vm.msg.isNotEmpty()) {
-                    val bad = vm.msg.startsWith("Your location") || vm.msg.contains("must") || vm.msg.contains("too") ||
-                        vm.msg.contains("not") || vm.msg.contains("Write your DAR") || vm.msg.contains("No ") || vm.msg.contains("Too early")
-                    Text(vm.msg, color = if (bad) RED else GREEN, fontWeight = FontWeight.Medium)
-                }
-                LiveCard(vm)
-                Spacer(Modifier.height(18.dp))
-                val ups = me.optJSONArray("ups").objs()
-                if (ups.isNotEmpty()) {
-                    Text("Upcoming shifts", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    for (u in ups) {
-                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).background(Color.White, RoundedCornerShape(12.dp)).padding(12.dp)) {
-                            Text(fmtDate(u.optString("date")) + "  " + fmtHm(u.optString("st")) + " – " + fmtHm(u.optString("en")), fontWeight = FontWeight.SemiBold)
-                            if (u.optString("site").isNotEmpty()) Text(u.optString("site"), color = Color(0xFF5D677A))
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp))
-                }
-                val punches = me.optJSONObject("hist")?.optJSONArray("punches").objs().takeLast(8).reversed()
-                if (punches.isNotEmpty()) {
-                    Text("Recent activity", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    for (p in punches) {
-                        Text((LABEL[p.optString("kind")] ?: p.optString("kind")) + "  ·  " + fmtDayTime(p.optString("t")), color = Color(0xFF44506A), modifier = Modifier.padding(vertical = 2.dp))
-                    }
-                }
+            } else when (tab) {
+                1 -> AttendanceTab(me)
+                2 -> AlertsTab(vm, me)
+                else -> HomeTab(vm, me) { k -> tap(k) }
             }
         }
     }
 }
+
 
 @Composable
 private fun LiveCard(vm: AppVm) {
@@ -618,6 +622,128 @@ private fun LiveCard(vm: AppVm) {
         val good = vm.liveMsg == "Entry saved." || vm.liveMsg == "Message sent."
         Text(vm.liveMsg, color = if (good) GREEN else RED, fontWeight = FontWeight.Medium)
     }
+}
+
+private val BLUE = Color(0xFF1C7EE0)
+private val PAGE = Color(0xFFF3F6FA)
+private val INK = Color(0xFF1B2430)
+private val MUTED = Color(0xFF6B7686)
+private val LINE = Color(0xFFDDE3EA)
+
+@Composable
+private fun WhiteCard(modifier: Modifier = Modifier, border: Color = LINE, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(12.dp))
+            .border(1.dp, border, RoundedCornerShape(12.dp)).padding(14.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun HomeTab(vm: AppVm, me: JSONObject, tap: (String) -> Unit) {
+    val status = me.optString("status", "out")
+    WhiteCard { Text(Api.workspaceName.ifEmpty { "Rosterk" }, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = NAVY) }
+    Spacer(Modifier.height(16.dp))
+    Text("Hi, " + me.optString("name"), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = INK)
+    Text("ID: " + me.optString("eid", Api.username), fontSize = 14.sp, color = MUTED)
+    Spacer(Modifier.height(4.dp))
+    Text(
+        mapOf("in" to "You are clocked in", "out" to "You are clocked out", "break" to "You are on your unpaid break", "pbreak" to "You are on your paid break")[status] ?: "",
+        fontSize = 16.sp, color = Color(0xFF4A5568)
+    )
+    Text(siteLine(me, status), fontSize = 13.sp, color = MUTED)
+    Spacer(Modifier.height(14.dp))
+    val btns = buttonsFor(me)
+    for (b in btns.filter { it.kind != "in" && it.kind != "out" }) {
+        Box(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp).background(Color.White, RoundedCornerShape(12.dp))
+                .border(1.dp, LINE, RoundedCornerShape(12.dp)).clickable(enabled = !vm.busy) { tap(b.kind) }.padding(16.dp)
+        ) { Text(b.label, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = INK) }
+    }
+    for (b in btns.filter { it.kind == "in" || it.kind == "out" }) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Button(
+                onClick = { tap(b.kind) }, enabled = !vm.busy,
+                colors = ButtonDefaults.buttonColors(containerColor = b.color),
+                shape = RoundedCornerShape(6.dp), modifier = Modifier.width(230.dp).height(58.dp)
+            ) { Text(b.label.uppercase(), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold) }
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+    if (vm.busy) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(vm.msg.ifEmpty { "Please wait\u2026" })
+        }
+    } else if (vm.msg.isNotEmpty()) {
+        val bad = vm.msg.startsWith("Your location") || vm.msg.contains("must") || vm.msg.contains("too") ||
+            vm.msg.contains("not") || vm.msg.contains("required") || vm.msg.contains("No ") || vm.msg.contains("Too early") || vm.msg.contains("Clock out")
+        Text(vm.msg, color = if (bad) RED else GREEN, fontWeight = FontWeight.Medium)
+    }
+    val ctx = LocalContext.current
+    Spacer(Modifier.height(6.dp))
+    Box(
+        Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(12.dp))
+            .border(2.dp, Color(0xFFB32020), RoundedCornerShape(12.dp))
+            .clickable { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(Api.BASE))) }.padding(16.dp)
+    ) { Text("Report an incident", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB32020)) }
+    LiveCard(vm)
+    val ups = me.optJSONArray("ups").objs()
+    if (ups.isNotEmpty()) {
+        Spacer(Modifier.height(18.dp))
+        Text("UPCOMING SCHEDULE", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MUTED)
+        Spacer(Modifier.height(6.dp))
+        for (u in ups.take(6)) {
+            WhiteCard(Modifier.padding(vertical = 4.dp)) {
+                Text(u.optString("site").ifEmpty { "No location set" }, fontWeight = FontWeight.Bold, color = INK)
+                Text(fmtDate(u.optString("date")) + "   " + fmtHm(u.optString("st")) + " \u2013 " + fmtHm(u.optString("en")), color = MUTED, fontSize = 14.sp)
+                Text(if (u.optString("cf") == "ok") "Confirmed" else "Needs confirmation", fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    color = if (u.optString("cf") == "ok") GREEN else Color(0xFFB36B00))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttendanceTab(me: JSONObject) {
+    Text("RECENT ACTIVITY", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MUTED)
+    Spacer(Modifier.height(6.dp))
+    val punches = me.optJSONObject("hist")?.optJSONArray("punches").objs().takeLast(40).reversed()
+    if (punches.isEmpty()) Text("No activity yet.", color = MUTED)
+    for (p in punches) {
+        WhiteCard(Modifier.padding(vertical = 3.dp)) {
+            Text(LABEL[p.optString("kind")] ?: p.optString("kind"), fontWeight = FontWeight.Bold, color = INK)
+            Text(fmtDayTime(p.optString("t")), color = MUTED, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
+private fun AlertsTab(vm: AppVm, me: JSONObject) {
+    val ctx = LocalContext.current
+    val notices = me.optJSONArray("notices").objs()
+    val toConfirm = me.optJSONArray("ups").objs().filter { it.optString("cf") != "ok" }
+    if (notices.isEmpty() && toConfirm.isEmpty()) Text("You have no alerts.", color = MUTED)
+    for (n in notices) {
+        WhiteCard(Modifier.padding(vertical = 4.dp), border = Color(0xFFF0A8A8)) {
+            Text(n.optString("text"), color = INK)
+            Text(fmtDayTime(n.optString("at")), color = MUTED, fontSize = 12.sp)
+        }
+    }
+    if (toConfirm.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        Text("SHIFTS TO CONFIRM (" + toConfirm.size + ")", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MUTED)
+        for (u in toConfirm) {
+            WhiteCard(Modifier.padding(vertical = 4.dp)) {
+                Text(u.optString("site").ifEmpty { "No location set" }, fontWeight = FontWeight.Bold, color = INK)
+                Text(fmtDate(u.optString("date")) + "   " + fmtHm(u.optString("st")) + " \u2013 " + fmtHm(u.optString("en")), color = MUTED, fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = { vm.confirmShift(ctx, u.optString("id")) }, enabled = !vm.busy, shape = RoundedCornerShape(10.dp)) { Text("Confirm shift") }
+            }
+        }
+    }
+    if (vm.msg.isNotEmpty()) { Spacer(Modifier.height(8.dp)); Text(vm.msg, color = if (vm.msg.contains("confirmed")) GREEN else RED) }
 }
 
 private fun siteLine(me: JSONObject, status: String): String {
