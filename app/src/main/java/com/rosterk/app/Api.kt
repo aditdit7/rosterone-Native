@@ -39,15 +39,38 @@ object Api {
         get() = prefs.getString("username", "") ?: ""
         set(v) { prefs.edit().putString("username", v).apply() }
 
+    var workspaceName: String
+        get() = prefs.getString("wsName", "") ?: ""
+        set(v) { prefs.edit().putString("wsName", v).apply() }
+
+    /** Workspaces (companies) this person belongs to, saved after sign-in. Only more than one in multi-company mode. */
+    var workspaces: List<Pair<String, String>>
+        get() = try {
+            val a = org.json.JSONArray(prefs.getString("ws", "[]"))
+            (0 until a.length()).map { a.getJSONObject(it).let { o -> o.getString("id") to o.getString("name") } }
+        } catch (e: Exception) { emptyList() }
+        set(v) {
+            val a = org.json.JSONArray(); v.forEach { a.put(JSONObject().put("id", it.first).put("name", it.second)) }
+            prefs.edit().putString("ws", a.toString()).apply()
+        }
+
+    // One saved sign-in per workspace, so switching back does not ask for the password again.
+    private fun sidKey(co: String) = "sid_" + co
     private var session: String
-        get() = prefs.getString("sid", "") ?: ""
-        set(v) { prefs.edit().putString("sid", v).apply() }
+        get() = prefs.getString(sidKey(company), "") ?: ""
+        set(v) { prefs.edit().putString(sidKey(company), v).apply() }
+
+    fun hasSessionFor(co: String) = (prefs.getString(sidKey(co), "") ?: "").isNotEmpty()
+    fun forgetAll() {
+        val e = prefs.edit(); prefs.all.keys.filter { it.startsWith("sid_") }.forEach { e.remove(it) }
+        e.remove("ws").remove("wsName").apply()
+    }
 
     val hasSession: Boolean get() = session.isNotEmpty()
 
     fun clearSession() { session = "" }
 
-    suspend fun call(method: String, path: String, body: JSONObject? = null): JSONObject =
+    suspend fun call(method: String, path: String, body: JSONObject? = null, quiet401: Boolean = false): JSONObject =
         withContext(Dispatchers.IO) {
             val json = "application/json".toMediaType()
             val rb = if (method == "GET") null else (body?.toString() ?: "{}").toRequestBody(json)
@@ -67,7 +90,7 @@ object Api {
                     }
                     if (r.code == 401 && path != "/api/login") {
                         clearSession()
-                        onLoggedOut?.invoke()
+                        if (!quiet401) onLoggedOut?.invoke()
                     }
                     if (!r.isSuccessful) {
                         throw ApiError(j.optString("error", "Something went wrong (${r.code}). Try again."), r.code, j)
