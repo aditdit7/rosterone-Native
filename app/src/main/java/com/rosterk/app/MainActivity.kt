@@ -334,10 +334,43 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = NAVY)) {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFFF5F6F8)) {
-                    if (vm.loggedIn) HomeScreen(vm) else LoginScreen(vm)
+                    NotifGate { if (vm.loggedIn) HomeScreen(vm) else LoginScreen(vm) }
                 }
             }
         }
+    }
+}
+
+/** Notifications are required: until they are allowed the app shows only this screen. */
+@Composable
+private fun NotifGate(content: @Composable () -> Unit) {
+    val ctx = LocalContext.current
+    fun granted() = androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+    var ok by remember { mutableStateOf(granted()) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok = granted() }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val o = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) ok = granted() }
+        owner.lifecycle.addObserver(o)
+        onDispose { owner.lifecycle.removeObserver(o) }
+    }
+    LaunchedEffect(Unit) { if (!ok && Build.VERSION.SDK_INT >= 33) launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    if (ok) { content(); return }
+    Column(Modifier.fillMaxSize().systemBarsPadding().padding(28.dp), verticalArrangement = Arrangement.Center) {
+        Text("Rosterk", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = NAVY)
+        Spacer(Modifier.height(18.dp))
+        Text("Notifications are required", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Text("Rosterk uses notifications for shift reminders, breaks, messages from your team and clock in / out alerts. The app cannot be used while notifications are turned off.", color = Color(0xFF5D677A))
+        Spacer(Modifier.height(22.dp))
+        if (Build.VERSION.SDK_INT >= 33) {
+            Button(onClick = { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("Allow notifications", fontSize = 17.sp) }
+            Spacer(Modifier.height(10.dp))
+        }
+        Button(onClick = {
+            val i = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            try { ctx.startActivity(i) } catch (e: Exception) { }
+        }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("Open notification settings", fontSize = 17.sp) }
     }
 }
 
