@@ -571,9 +571,10 @@ private fun HomeScreen(vm: AppVm) {
                 Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 if (vm.msg.isNotEmpty()) Text(vm.msg, color = RED)
             } else when (tab) {
-                1 -> AttendanceTab(me)
-                2 -> AlertsTab(vm, me)
-                3 -> WorkChatTab { vm.chatUnread = it }
+                1 -> SchedulerTab()
+                2 -> AttendanceTab(me)
+                3 -> AlertsTab(vm, me)
+                4 -> WorkChatTab { vm.chatUnread = it }
                 else -> HomeTab(vm, me) { k -> tap(k) }
             }
         }
@@ -583,7 +584,7 @@ private fun HomeScreen(vm: AppVm) {
         ) {
             @Composable
             fun NavBtn(i: Int, icon: String, label: String, badge: Int = 0, onClick: () -> Unit) {
-                val on = tab == i && i < 4
+                val on = tab == i && i < 5
                 val col = if (on) BLUE else MUTED
                 Column(
                     Modifier.weight(1f).fillMaxHeight().clickable { onClick() },
@@ -595,15 +596,16 @@ private fun HomeScreen(vm: AppVm) {
                             Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-3).dp).background(Color(0xFFD64545), RoundedCornerShape(9.dp)).padding(horizontal = 5.dp)
                         ) { Text("$badge", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
                     }
-                    Text(label, fontSize = 11.sp, color = col, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+                    Text(label, fontSize = 10.sp, color = col, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
                 }
             }
             NavBtn(0, ICON_HOME, "Home") { tab = 0 }
-            NavBtn(1, ICON_CLOCK, "Attendance") { tab = 1 }
-            NavBtn(2, ICON_BELL, "Alerts", alertCount) { tab = 2 }
-            NavBtn(3, ICON_CHAT, "WorkChat", vm.chatUnread) { tab = 3 }
+            NavBtn(1, ICON_CAL, "Scheduler") { tab = 1 }
+            NavBtn(2, ICON_CLOCK, "Attendance") { tab = 2 }
+            NavBtn(3, ICON_BELL, "Alerts", alertCount) { tab = 3 }
+            NavBtn(4, ICON_CHAT, "WorkChat", vm.chatUnread) { tab = 4 }
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                NavBtn(4, ICON_MORE, "More") { menu = true }
+                NavBtn(5, ICON_MORE, "More") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = false; vm.refreshAsync(ctx) })
                     if (Api.workspaces.size > 1) DropdownMenuItem(text = { Text("Change workspace") }, onClick = { menu = false; vm.showSwitch = true })
@@ -698,6 +700,7 @@ private fun LiveCard(vm: AppVm) {
 private const val ICON_HOME = "M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3z"
 private const val ICON_CLOCK = "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 Z M13 7 L13 12.4 L17 14.7 L16.2 16 L11 13 L11 7 Z"
 private const val ICON_BELL = "M12 2 A6 6 0 0 0 6 8 L6 12 L4 15 L4 16 L20 16 L20 15 L18 12 L18 8 A6 6 0 0 0 12 2 Z M10 19 A2 2 0 0 0 14 19 Z"
+private const val ICON_CAL = "M7 2 L7 4 L17 4 L17 2 L19 2 L19 4 L21 4 L21 21 L3 21 L3 4 L5 4 L5 2 Z M5 9 L5 19 L19 19 L19 9 Z"
 private const val ICON_CHAT = "M4 4 L20 4 A1 1 0 0 1 21 5 L21 16 A1 1 0 0 1 20 17 L8 17 L3 21 L3 5 A1 1 0 0 1 4 4 Z"
 private const val ICON_MORE = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"
 
@@ -821,20 +824,6 @@ private fun HomeTab(vm: AppVm, me: JSONObject, tap: (String) -> Unit) {
                 Text(if (u.optString("cf") == "ok") "Confirmed" else "Needs confirmation", fontSize = 12.sp, fontWeight = FontWeight.Bold,
                     color = if (u.optString("cf") == "ok") GREEN else Color(0xFFB36B00))
             }
-        }
-    }
-}
-
-@Composable
-private fun AttendanceTab(me: JSONObject) {
-    Text("RECENT ACTIVITY", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MUTED)
-    Spacer(Modifier.height(6.dp))
-    val punches = me.optJSONObject("hist")?.optJSONArray("punches").objs().takeLast(40).reversed()
-    if (punches.isEmpty()) Text("No activity yet.", color = MUTED)
-    for (p in punches) {
-        WhiteCard(Modifier.padding(vertical = 3.dp)) {
-            Text(LABEL[p.optString("kind")] ?: p.optString("kind"), fontWeight = FontWeight.Bold, color = INK)
-            Text(fmtDayTime(p.optString("t")), color = MUTED, fontSize = 14.sp)
         }
     }
 }
