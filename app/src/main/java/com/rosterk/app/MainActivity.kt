@@ -329,6 +329,11 @@ class AppVm : ViewModel() {
 class MainActivity : ComponentActivity() {
     private val vm: AppVm by viewModels()
 
+    override fun onResume() {
+        super.onResume()
+        AlarmService.stop(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -359,9 +364,9 @@ private fun NotifGate(content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(28.dp), verticalArrangement = Arrangement.Center) {
         Text("Rosterk", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = NAVY)
         Spacer(Modifier.height(18.dp))
-        Text("Notifications are required", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text("Alarm and notifications are required", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
-        Text("Rosterk uses notifications for shift reminders, breaks, messages from your team and clock in / out alerts. The app cannot be used while notifications are turned off.", color = Color(0xFF5D677A))
+        Text("Rosterk rings an alarm when you miss a clock in, a clock out or a break, or when you leave your work site. It also sends shift reminders and messages from your team. The alarm and notifications are required: the app cannot be used while they are turned off.", color = Color(0xFF5D677A))
         Spacer(Modifier.height(22.dp))
         if (Build.VERSION.SDK_INT >= 33) {
             Button(onClick = { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("Allow notifications", fontSize = 17.sp) }
