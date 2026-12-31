@@ -217,17 +217,20 @@ fun SchedulerTab() {
 
     val manage = d.optBoolean("canManage")
     val team = d.optJSONArray("team").list()
+    val selfO = d.optJSONObject("self")
+    val filterList = if (selfO != null && team.none { it.optString("eid") == selfO.optString("eid") }) listOf(selfO) + team else team
+    fun labelOf(t: JSONObject) = t.optString("name") + (if (selfO != null && t.optString("eid") == selfO.optString("eid")) " (me)" else "")
     val shifts = d.optJSONArray("shifts").list().filter { pick.isEmpty() || it.optString("eid") == pick }
 
     if (manage) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
             Box(Modifier.weight(1f)) {
                 OutlinedButton(onClick = { pickMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(team.firstOrNull { it.optString("eid") == pick }?.optString("name") ?: "All officers", maxLines = 1)
+                    Text(filterList.firstOrNull { it.optString("eid") == pick }?.let { labelOf(it) } ?: "All officers", maxLines = 1)
                 }
                 DropdownMenu(expanded = pickMenu, onDismissRequest = { pickMenu = false }) {
                     DropdownMenuItem(text = { Text("All officers") }, onClick = { pick = ""; pickMenu = false })
-                    for (t in team) DropdownMenuItem(text = { Text(t.optString("name")) }, onClick = { pick = t.optString("eid"); pickMenu = false })
+                    for (t in filterList) DropdownMenuItem(text = { Text(labelOf(t)) }, onClick = { pick = t.optString("eid"); pickMenu = false })
                 }
             }
             Spacer(Modifier.width(8.dp))
