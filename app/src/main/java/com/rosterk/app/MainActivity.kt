@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -94,7 +95,7 @@ private val LABEL = mapOf(
 private fun JSONArray?.objs(): List<JSONObject> =
     if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
-private fun fmtTime(iso: String): String = try {
+fun fmtTime(iso: String): String = try {
     Instant.parse(iso).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
 } catch (e: Exception) { iso }
 
@@ -102,11 +103,11 @@ private fun fmtDayTime(iso: String): String = try {
     Instant.parse(iso).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("EEE h:mm a", Locale.US))
 } catch (e: Exception) { iso }
 
-private fun fmtDate(d: String): String = try {
+fun fmtDate(d: String): String = try {
     LocalDate.parse(d).format(DateTimeFormatter.ofPattern("EEE MMM d", Locale.US))
 } catch (e: Exception) { d }
 
-private fun fmtHm(t: String): String = try {
+fun fmtHm(t: String): String = try {
     LocalTime.parse(t).format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
 } catch (e: Exception) { t }
 
@@ -120,6 +121,8 @@ class AppVm : ViewModel() {
     var brandName by mutableStateOf("")
     var brandLogo by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
     private var brandFor = "-"
+    var showDar by mutableStateOf(false)
+    var chatUnread by mutableStateOf(0)
     var liveMsg by mutableStateOf("")
     var liveBusy by mutableStateOf(false)
 
@@ -294,7 +297,7 @@ class AppVm : ViewModel() {
 
     fun refreshAsync(ctx: Context) { viewModelScope.launch { refresh(ctx) } }
 
-    fun punch(ctx: Context, kind: String) {
+    fun punch(ctx: Context, kind: String, photo: String? = null) {
         viewModelScope.launch {
             busy = true; msg = ""
             try {
@@ -307,13 +310,16 @@ class AppVm : ViewModel() {
                     )
                     body.put("lat", l.latitude).put("lng", l.longitude).put("acc", l.accuracy.toDouble())
                 }
+                if (kind == "chk") {
+                    if (photo != null) body.put("photo", photo)
+                    if (Loc.granted(ctx)) Loc.now(ctx)?.let { body.put("lat", it.latitude).put("lng", it.longitude).put("acc", it.accuracy.toDouble()) }
+                }
                 val r = Api.call("POST", "/api/clock/punch", body)
-                msg = (LABEL[kind] ?: "Saved") + " recorded at " + fmtTime(r.getJSONObject("punch").getString("t")) + "."
+                msg = (if (kind == "chk") "Check-in" else LABEL[kind] ?: "Saved") + " recorded at " + fmtTime(r.getJSONObject("punch").getString("t")) + "."
                 refresh(ctx)
             } catch (e: ApiError) {
-                msg = if (e.body?.has("needDar") == true)
-                    "Your end-of-shift DAR (Daily Activity Report) is required before you clock out. The full DAR form is not in the app yet: open app.rosterk.com in your browser, submit it, then clock out here."
-                else e.message ?: "Something went wrong."
+                if (e.body?.has("needDar") == true) { refresh(ctx); showDar = true; msg = "Write your DAR (Daily Activity Report) before you clock out." }
+                else msg = e.message ?: "Something went wrong."
             } finally { busy = false }
         }
     }
@@ -398,6 +404,8 @@ private fun buttonsFor(me: JSONObject): List<Btn> {
         "out" -> listOf(Btn("in", "Clock in", GREEN))
         "in" -> {
             val l = mutableListOf<Btn>()
+            val ck = me.optJSONObject("chk")
+            if (ck != null && ck.optBoolean("on") && chkInWindow(ck)) l += Btn("chk", "Hourly check-in" + if (ck.optBoolean("photo")) " (with picture)" else "", Color(0xFF3F51B5))
             val ob = me.optBoolean("ob")
             val brk = me.optJSONObject("brk")
             val showP = if (ob) me.optInt("obn") > me.optInt("obu") else brk?.optBoolean("pon") == true
@@ -411,12 +419,29 @@ private fun buttonsFor(me: JSONObject): List<Btn> {
     }
 }
 
+private fun chkInWindow(k: JSONObject): Boolean {
+    return try {
+        fun hm(t: String): Int { val a = t.split(":"); return a[0].toInt() * 60 + a[1].toInt() }
+        val n = java.time.LocalTime.now(); val mm = n.hour * 60 + n.minute
+        val s = hm(k.optString("start")); val e = hm(k.optString("end"))
+        if (s < e) mm in s until e else (mm >= s || mm < e)
+    } catch (ex: Exception) { false }
+}
+
 @Composable
 private fun HomeScreen(vm: AppVm) {
     val ctx = LocalContext.current
     val me = vm.me
     var pending by remember { mutableStateOf<String?>(null) }
     var showDisc by remember { mutableStateOf(false) }
+    var chkUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val chkCam = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = chkUri
+        if (ok && u != null) {
+            val s = shrinkJpeg(ctx, u, 900, 420_000)
+            if (s != null) vm.punch(ctx, "chk", s) else vm.msg = "The picture could not be used. Try again."
+        }
+    }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val k = pending; pending = null
@@ -504,6 +529,15 @@ private fun HomeScreen(vm: AppVm) {
 
     fun tap(kind: String) {
         val ob = me?.optBoolean("ob") == true
+        if (kind == "out" && me?.optJSONObject("darNeed") != null) { vm.showDar = true; return }
+        if (kind == "chk") {
+            if (me?.optJSONObject("chk")?.optBoolean("photo") == true) {
+                val f = java.io.File(ctx.cacheDir, "chk_" + System.currentTimeMillis() + ".jpg")
+                val u = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+                chkUri = u; chkCam.launch(u)
+            } else vm.punch(ctx, "chk")
+            return
+        }
         val needLoc = kind == "in" || kind == "out" || ((kind == "pstart" || kind == "pend") && ob)
         if (needLoc && !Loc.granted(ctx)) { pending = kind; showDisc = true } else vm.punch(ctx, kind)
     }
@@ -512,64 +546,69 @@ private fun HomeScreen(vm: AppVm) {
     val ups0 = me?.optJSONArray("ups").objs()
     val alertCount = (me?.optJSONArray("notices").objs().size) + ups0.count { it.optString("cf") != "ok" }
     var menu by remember { mutableStateOf(false) }
-    var chatInfo by remember { mutableStateOf(false) }
-    if (chatInfo) {
-        AlertDialog(
-            onDismissRequest = { chatInfo = false },
-            title = { Text("WorkChat") },
-            text = { Text("Company WorkChat is not in the app yet. For now, open app.rosterk.com in your browser to use WorkChat. Messages to your supervisor during a shift are on the Home screen.") },
-            confirmButton = { TextButton(onClick = { chatInfo = false }) { Text("OK") } }
-        )
-    }
+    val darNeed = me?.optJSONObject("darNeed")
+    if (vm.showDar && darNeed != null) DarFormDialog(
+        need = darNeed, onClose = { vm.showDar = false },
+        onSent = { vm.showDar = false; vm.msg = "DAR sent. Thank you. Now tap Clock out."; vm.refreshAsync(ctx) }
+    )
 
     Column(Modifier.fillMaxSize().background(PAGE)) {
         Column(Modifier.fillMaxWidth().background(BLUE).statusBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(62.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(Modifier.padding(start = 4.dp).size(42.dp).background(Color.White, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-                Text("RK", color = NAVY, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-            }
-            Spacer(Modifier.weight(1f))
-            @Composable
-            fun TabBtn(i: Int, icon: String, label: String, badge: Int = 0, onClick: () -> Unit) {
-                Column(
-                    Modifier.clickable { onClick() }.padding(horizontal = 7.dp).fillMaxHeight(),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
-                ) {
-                    Box {
-                        Icon(svgIcon(icon), contentDescription = label, tint = Color.White, modifier = Modifier.size(24.dp))
-                        if (badge > 0) Box(
-                            Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-2).dp).background(Color(0xFFD64545), RoundedCornerShape(9.dp)).padding(horizontal = 5.dp)
-                        ) { Text("$badge", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-                    }
-                    Text(label, fontSize = 11.sp, color = Color.White, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal)
-                    Box(Modifier.padding(top = 2.dp).height(3.dp).width(34.dp).background(if (tab == i) Color.White else Color.Transparent))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(54.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(36.dp).background(Color.White, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
+                    Text("RK", color = NAVY, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
                 }
-            }
-            TabBtn(0, ICON_HOME, "Home") { tab = 0 }
-            TabBtn(1, ICON_CLOCK, "Attendance") { tab = 1 }
-            TabBtn(2, ICON_BELL, "Alerts", alertCount) { tab = 2 }
-            TabBtn(3, ICON_CHAT, "WorkChat") { chatInfo = true }
-            Box {
-                TextButton(onClick = { menu = true }) { Icon(svgIcon(ICON_MORE), contentDescription = "Menu", tint = Color.White, modifier = Modifier.size(26.dp)) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = false; vm.refreshAsync(ctx) })
-                    if (Api.workspaces.size > 1) DropdownMenuItem(text = { Text("Change workspace") }, onClick = { menu = false; vm.showSwitch = true })
-                    DropdownMenuItem(text = { Text("Sign out") }, onClick = { menu = false; vm.logout(ctx) })
-                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    "Rosterk",
+                    color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { vm.refreshAsync(ctx) }) { Text("Refresh", color = Color.White, fontSize = 14.sp) }
             }
         }
-        }
-        Column(Modifier.fillMaxSize().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)) {
             if (me == null) {
                 Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 if (vm.msg.isNotEmpty()) Text(vm.msg, color = RED)
             } else when (tab) {
                 1 -> AttendanceTab(me)
                 2 -> AlertsTab(vm, me)
+                3 -> WorkChatTab { vm.chatUnread = it }
                 else -> HomeTab(vm, me) { k -> tap(k) }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().background(Color.White).border(1.dp, LINE).navigationBarsPadding().height(62.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            @Composable
+            fun NavBtn(i: Int, icon: String, label: String, badge: Int = 0, onClick: () -> Unit) {
+                val on = tab == i && i < 4
+                val col = if (on) BLUE else MUTED
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clickable { onClick() },
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+                ) {
+                    Box {
+                        Icon(svgIcon(icon), contentDescription = label, tint = col, modifier = Modifier.size(26.dp))
+                        if (badge > 0) Box(
+                            Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-3).dp).background(Color(0xFFD64545), RoundedCornerShape(9.dp)).padding(horizontal = 5.dp)
+                        ) { Text("$badge", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                    }
+                    Text(label, fontSize = 11.sp, color = col, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+            NavBtn(0, ICON_HOME, "Home") { tab = 0 }
+            NavBtn(1, ICON_CLOCK, "Attendance") { tab = 1 }
+            NavBtn(2, ICON_BELL, "Alerts", alertCount) { tab = 2 }
+            NavBtn(3, ICON_CHAT, "WorkChat", vm.chatUnread) { tab = 3 }
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                NavBtn(4, ICON_MORE, "More") { menu = true }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = false; vm.refreshAsync(ctx) })
+                    if (Api.workspaces.size > 1) DropdownMenuItem(text = { Text("Change workspace") }, onClick = { menu = false; vm.showSwitch = true })
+                    DropdownMenuItem(text = { Text("Sign out") }, onClick = { menu = false; vm.logout(ctx) })
+                }
             }
         }
     }
@@ -657,9 +696,9 @@ private fun LiveCard(vm: AppVm) {
 }
 
 private const val ICON_HOME = "M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3z"
-private const val ICON_CLOCK = "M12 2a10 10 0 100 20 10 10 0 000-20zm1 5v5.4l4 2.3-.8 1.3L11 13V7z"
-private const val ICON_BELL = "M12 2a6 6 0 00-6 6v4l-2 3v1h16v-1l-2-3V8a6 6 0 00-6-6zm-2 17a2 2 0 004 0z"
-private const val ICON_CHAT = "M4 4h16a1 1 0 011 1v11a1 1 0 01-1 1H8l-5 4V5a1 1 0 011-1z"
+private const val ICON_CLOCK = "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 Z M13 7 L13 12.4 L17 14.7 L16.2 16 L11 13 L11 7 Z"
+private const val ICON_BELL = "M12 2 A6 6 0 0 0 6 8 L6 12 L4 15 L4 16 L20 16 L20 15 L18 12 L18 8 A6 6 0 0 0 12 2 Z M10 19 A2 2 0 0 0 14 19 Z"
+private const val ICON_CHAT = "M4 4 L20 4 A1 1 0 0 1 21 5 L21 16 A1 1 0 0 1 20 17 L8 17 L3 21 L3 5 A1 1 0 0 1 4 4 Z"
 private const val ICON_MORE = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"
 
 /** Draws a 24x24 SVG path (same icon shapes as the web app). */
@@ -671,7 +710,8 @@ private fun svgIcon(d: String): androidx.compose.ui.graphics.vector.ImageVector 
     try {
         b.addPath(
             pathData = androidx.compose.ui.graphics.vector.PathParser().parsePathString(d).toNodes(),
-            fill = androidx.compose.ui.graphics.SolidColor(Color.White)
+            fill = androidx.compose.ui.graphics.SolidColor(Color.White),
+            pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
         )
     } catch (e: Exception) { }
     b.build()
@@ -747,11 +787,26 @@ private fun HomeTab(vm: AppVm, me: JSONObject, tap: (String) -> Unit) {
         Text(vm.msg, color = if (bad) RED else GREEN, fontWeight = FontWeight.Medium)
     }
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    if (me.optJSONObject("darNeed") != null) {
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(12.dp)).border(2.dp, Color(0xFFB32020), RoundedCornerShape(12.dp))
+                .clickable { vm.showDar = true }.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Write your DAR now", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB32020))
+                Text("Your shift ends soon. You need the DAR to clock out.", fontSize = 14.sp, color = Color(0xFF4A5568))
+            }
+            Text("›", fontSize = 26.sp, color = MUTED)
+        }
+    }
     Spacer(Modifier.height(6.dp))
     Box(
         Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(12.dp))
             .border(2.dp, Color(0xFFB32020), RoundedCornerShape(12.dp))
-            .clickable { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(Api.BASE))) }.padding(16.dp)
+            .clickable { scope.launch { val e = openIncidentForm(ctx); if (e != null) vm.msg = e } }.padding(16.dp)
     ) { Text("Report an incident", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB32020)) }
     LiveCard(vm)
     val ups = me.optJSONArray("ups").objs()
