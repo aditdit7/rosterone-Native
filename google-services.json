@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "939024304427",
-    "project_id": "rosterkapp-2027",
-    "storage_bucket": "rosterkapp-2027.firebasestorage.app"
+    "project_number": "170124955543",
+    "project_id": "rosterk-de707",
+    "storage_bucket": "rosterk-de707.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:939024304427:android:3b1faaced4a93c49fe9d6e",
+        "mobilesdk_app_id": "1:170124955543:android:09394541625929d8bcbed2",
         "android_client_info": {
           "package_name": "com.rosterk.app"
         }
@@ -15,7 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyCFbmMswhFOy8IIgHU90Xumgggt-x9naOY"
+          "current_key": "AIzaSyBjmgkUTCuMD9we5nx95hHdI7uDvzdSpTs"
         }
       ],
       "services": {
