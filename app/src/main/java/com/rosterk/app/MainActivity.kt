@@ -10,6 +10,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.Icon
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.ColumnScope
@@ -111,6 +117,9 @@ class AppVm : ViewModel() {
     var need2fa by mutableStateOf(false)
     var me by mutableStateOf<JSONObject?>(null)
     var live by mutableStateOf<JSONObject?>(null)
+    var brandName by mutableStateOf("")
+    var brandLogo by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    private var brandFor = "-"
     var liveMsg by mutableStateOf("")
     var liveBusy by mutableStateOf(false)
 
@@ -240,10 +249,31 @@ class AppVm : ViewModel() {
             val j = Api.call("GET", "/api/clock/me")
             me = j
             if (!j.optBoolean("linked", true)) msg = "Your login is not linked to an employee. Ask your manager."
+            loadBrand()
             if (j.optString("status", "out") == "out") { GeoService.stop(ctx); live = null } else { GeoService.start(ctx); loadLive() }
         } catch (e: ApiError) {
             if (e.status != 401) msg = e.message ?: ""
         }
+    }
+
+    suspend fun loadBrand() {
+        if (brandFor == Api.company + "|" + Api.username && (brandLogo != null || brandName.isNotEmpty())) return
+        try {
+            val j = Api.call("GET", "/api/clock/brand")
+            brandName = j.optString("name")
+            val src = j.optString("logo")
+            brandLogo = null
+            if (src.startsWith("data:image/") && src.contains(",")) {
+                val bytes = android.util.Base64.decode(src.substringAfter(","), android.util.Base64.DEFAULT)
+                val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                var s = 1
+                while (o.outWidth / s > 500 || o.outHeight / s > 500) s *= 2
+                val bm = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = s })
+                brandLogo = bm?.asImageBitmap()
+            }
+            brandFor = Api.company + "|" + Api.username
+        } catch (e: Exception) { }
     }
 
     suspend fun loadLive() {
@@ -310,7 +340,7 @@ private fun LoginScreen(vm: AppVm) {
     var pw by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Text("Rosterk", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = NAVY)
@@ -493,8 +523,9 @@ private fun HomeScreen(vm: AppVm) {
     }
 
     Column(Modifier.fillMaxSize().background(PAGE)) {
+        Column(Modifier.fillMaxWidth().background(BLUE).statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().background(BLUE).padding(horizontal = 8.dp).height(62.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(62.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(Modifier.padding(start = 4.dp).size(42.dp).background(Color.White, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
@@ -508,7 +539,7 @@ private fun HomeScreen(vm: AppVm) {
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
                 ) {
                     Box {
-                        Text(icon, fontSize = 20.sp, color = Color.White)
+                        Icon(svgIcon(icon), contentDescription = label, tint = Color.White, modifier = Modifier.size(24.dp))
                         if (badge > 0) Box(
                             Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-2).dp).background(Color(0xFFD64545), RoundedCornerShape(9.dp)).padding(horizontal = 5.dp)
                         ) { Text("$badge", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
@@ -517,12 +548,12 @@ private fun HomeScreen(vm: AppVm) {
                     Box(Modifier.padding(top = 2.dp).height(3.dp).width(34.dp).background(if (tab == i) Color.White else Color.Transparent))
                 }
             }
-            TabBtn(0, "\u2302", "Home") { tab = 0 }
-            TabBtn(1, "\u25F7", "Attendance") { tab = 1 }
-            TabBtn(2, "\uD83D\uDD14", "Alerts", alertCount) { tab = 2 }
-            TabBtn(3, "\uD83D\uDCAC", "WorkChat") { chatInfo = true }
+            TabBtn(0, ICON_HOME, "Home") { tab = 0 }
+            TabBtn(1, ICON_CLOCK, "Attendance") { tab = 1 }
+            TabBtn(2, ICON_BELL, "Alerts", alertCount) { tab = 2 }
+            TabBtn(3, ICON_CHAT, "WorkChat") { chatInfo = true }
             Box {
-                TextButton(onClick = { menu = true }) { Text("\u22EE", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+                TextButton(onClick = { menu = true }) { Icon(svgIcon(ICON_MORE), contentDescription = "Menu", tint = Color.White, modifier = Modifier.size(26.dp)) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = false; vm.refreshAsync(ctx) })
                     if (Api.workspaces.size > 1) DropdownMenuItem(text = { Text("Change workspace") }, onClick = { menu = false; vm.showSwitch = true })
@@ -530,7 +561,8 @@ private fun HomeScreen(vm: AppVm) {
                 }
             }
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)) {
+        }
+        Column(Modifier.fillMaxSize().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)) {
             if (me == null) {
                 Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 if (vm.msg.isNotEmpty()) Text(vm.msg, color = RED)
@@ -624,6 +656,27 @@ private fun LiveCard(vm: AppVm) {
     }
 }
 
+private const val ICON_HOME = "M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3z"
+private const val ICON_CLOCK = "M12 2a10 10 0 100 20 10 10 0 000-20zm1 5v5.4l4 2.3-.8 1.3L11 13V7z"
+private const val ICON_BELL = "M12 2a6 6 0 00-6 6v4l-2 3v1h16v-1l-2-3V8a6 6 0 00-6-6zm-2 17a2 2 0 004 0z"
+private const val ICON_CHAT = "M4 4h16a1 1 0 011 1v11a1 1 0 01-1 1H8l-5 4V5a1 1 0 011-1z"
+private const val ICON_MORE = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"
+
+/** Draws a 24x24 SVG path (same icon shapes as the web app). */
+private val iconCache = HashMap<String, androidx.compose.ui.graphics.vector.ImageVector>()
+private fun svgIcon(d: String): androidx.compose.ui.graphics.vector.ImageVector = iconCache.getOrPut(d) {
+    val b = androidx.compose.ui.graphics.vector.ImageVector.Builder(
+        defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f
+    )
+    try {
+        b.addPath(
+            pathData = androidx.compose.ui.graphics.vector.PathParser().parsePathString(d).toNodes(),
+            fill = androidx.compose.ui.graphics.SolidColor(Color.White)
+        )
+    } catch (e: Exception) { }
+    b.build()
+}
+
 private val BLUE = Color(0xFF1C7EE0)
 private val PAGE = Color(0xFFF3F6FA)
 private val INK = Color(0xFF1B2430)
@@ -642,7 +695,19 @@ private fun WhiteCard(modifier: Modifier = Modifier, border: Color = LINE, conte
 @Composable
 private fun HomeTab(vm: AppVm, me: JSONObject, tap: (String) -> Unit) {
     val status = me.optString("status", "out")
-    WhiteCard { Text(Api.workspaceName.ifEmpty { "Rosterk" }, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = NAVY) }
+    WhiteCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val lg = vm.brandLogo
+            if (lg != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = lg, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                    modifier = Modifier.size(84.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                )
+                Spacer(Modifier.width(14.dp))
+            }
+            Text(vm.brandName.ifEmpty { Api.workspaceName.ifEmpty { "Rosterk" } }, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = NAVY, modifier = Modifier.weight(1f))
+        }
+    }
     Spacer(Modifier.height(16.dp))
     Text("Hi, " + me.optString("name"), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = INK)
     Text("ID: " + me.optString("eid", Api.username), fontSize = 14.sp, color = MUTED)
