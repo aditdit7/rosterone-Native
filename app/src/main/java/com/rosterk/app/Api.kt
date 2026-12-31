@@ -78,29 +78,38 @@ object Api {
                 .header("X-Requested-With", "hr")
                 .header("Accept", "application/json")
             if (session.isNotEmpty()) b.header("Cookie", "hr_session=$session")
-            try {
-                client.newCall(b.build()).execute().use { r ->
-                    val text = r.body?.string().orEmpty()
-                    val j = try { JSONObject(text) } catch (e: Exception) { JSONObject() }
-                    if (path == "/api/login" && r.isSuccessful) {
-                        for (h in r.headers("Set-Cookie")) {
-                            val m = Regex("hr_session=([^;]+)").find(h)
-                            if (m != null) session = m.groupValues[1]
+            var attempt = 0
+            while (true) {
+                try {
+                    return@withContext client.newCall(b.build()).execute().use { r ->
+                        val text = r.body?.string().orEmpty()
+                        val j = try { JSONObject(text) } catch (e: Exception) { JSONObject() }
+                        if (path == "/api/login" && r.isSuccessful) {
+                            for (h in r.headers("Set-Cookie")) {
+                                val m = Regex("hr_session=([^;]+)").find(h)
+                                if (m != null) session = m.groupValues[1]
+                            }
                         }
+                        if (r.code == 401 && path != "/api/login") {
+                            clearSession()
+                            if (!quiet401) onLoggedOut?.invoke()
+                        }
+                        if (!r.isSuccessful) {
+                            throw ApiError(j.optString("error", "Something went wrong (${r.code}). Try again."), r.code, j)
+                        }
+                        j
                     }
-                    if (r.code == 401 && path != "/api/login") {
-                        clearSession()
-                        if (!quiet401) onLoggedOut?.invoke()
-                    }
-                    if (!r.isSuccessful) {
-                        throw ApiError(j.optString("error", "Something went wrong (${r.code}). Try again."), r.code, j)
-                    }
-                    j
+                } catch (e: ApiError) {
+                    throw e
+                } catch (e: IOException) {
+                    // the request never reached the server for these, so it is safe to try again; a plain read is always safe
+                    val safe = method == "GET" || e is java.net.ConnectException || e is java.net.UnknownHostException
+                    if (attempt < 2 && safe) { attempt++; kotlinx.coroutines.delay(700L * attempt); continue }
+                    val why = (e.javaClass.simpleName + (e.message?.let { ": " + it.take(70) } ?: ""))
+                    throw ApiError("No connection ($why). Check your internet and try again.", 0, null)
                 }
-            } catch (e: ApiError) {
-                throw e
-            } catch (e: IOException) {
-                throw ApiError("No connection. Check your internet and try again.", 0, null)
             }
+            @Suppress("UNREACHABLE_CODE")
+            error("unreachable")
         }
 }
