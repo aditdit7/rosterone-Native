@@ -240,7 +240,7 @@ class AppVm : ViewModel() {
 
     fun logout(ctx: Context) {
         viewModelScope.launch {
-            try { Api.call("POST", "/api/logout") } catch (e: Exception) { }
+            try { Push.unregister(ctx); Api.call("POST", "/api/logout") } catch (e: Exception) { }
             Api.forgetAll(); GeoService.stop(ctx)
             loggedIn = false; me = null; msg = ""; wsName = ""; choose = null; pendCo = null; askPw = null
         }
@@ -253,6 +253,7 @@ class AppVm : ViewModel() {
             me = j
             if (!j.optBoolean("linked", true)) msg = "Your login is not linked to an employee. Ask your manager."
             loadBrand()
+            viewModelScope.launch { Push.register(ctx) }
             if (j.optString("status", "out") == "out") { GeoService.stop(ctx); live = null } else { GeoService.start(ctx); loadLive() }
         } catch (e: ApiError) {
             if (e.status != 401 && (me == null || e.status != 0)) msg = e.message ?: ""
