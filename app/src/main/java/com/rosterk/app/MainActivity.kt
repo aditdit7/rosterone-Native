@@ -255,7 +255,7 @@ class AppVm : ViewModel() {
             loadBrand()
             if (j.optString("status", "out") == "out") { GeoService.stop(ctx); live = null } else { GeoService.start(ctx); loadLive() }
         } catch (e: ApiError) {
-            if (e.status != 401) msg = e.message ?: ""
+            if (e.status != 401 && (me == null || e.status != 0)) msg = e.message ?: ""
         }
     }
 
