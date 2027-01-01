@@ -20,7 +20,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.core.app.NotificationCompat
 
-/** Loud alarm: rings and vibrates until the officer acts (clock in / break), opens the app, taps Stop, or after 3 minutes. */
+/** Loud alarm: rings and vibrates until the officer acts (clock in / break), opens the app, taps Stop, only after the officer punches (or a 30 minute safety limit). */
 class AlarmService : Service() {
     private var player: MediaPlayer? = null
     private var wake: PowerManager.WakeLock? = null
@@ -30,23 +30,21 @@ class AlarmService : Service() {
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
         val title = intent?.getStringExtra("title") ?: "Rosterk"
         val body = intent?.getStringExtra("body") ?: ""
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CH, "Rosterk alarm", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null); enableVibration(false); description = "Alarm that rings until you act" })
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getService(this, 1, Intent(this, AlarmService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val n: Notification = NotificationCompat.Builder(this, CH)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle(title).setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body)).setOngoing(true).setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX).setContentIntent(open).setFullScreenIntent(open, true)
-            .addAction(0, "Stop alarm", stop).build()
+            .build()
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) else startForeground(ID, n)
         } catch (e: Throwable) { stopSelf(); return START_NOT_STICKY }
         ring()
-        handler.removeCallbacks(autoStop); handler.postDelayed(autoStop, 3 * 60 * 1000L)
+        handler.removeCallbacks(autoStop); handler.postDelayed(autoStop, 30 * 60 * 1000L)
         return START_NOT_STICKY
     }
 
@@ -66,7 +64,7 @@ class AlarmService : Service() {
             if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(pat, 0)) else @Suppress("DEPRECATION") v.vibrate(pat, 0)
         } catch (e: Throwable) { }
         try {
-            if (wake == null) { wake = (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rosterk:alarm"); wake?.acquire(3 * 60 * 1000L) }
+            if (wake == null) { wake = (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rosterk:alarm"); wake?.acquire(30 * 60 * 1000L) }
         } catch (e: Throwable) { }
     }
 

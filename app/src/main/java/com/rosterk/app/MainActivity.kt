@@ -317,6 +317,7 @@ class AppVm : ViewModel() {
                 }
                 val r = Api.call("POST", "/api/clock/punch", body)
                 msg = (if (kind == "chk") "Check-in" else LABEL[kind] ?: "Saved") + " recorded at " + fmtTime(r.getJSONObject("punch").getString("t")) + "."
+                AlarmService.stop(ctx)
                 refresh(ctx)
             } catch (e: ApiError) {
                 if (e.body?.has("needDar") == true) { refresh(ctx); showDar = true; msg = "Write your DAR (Daily Activity Report) before you clock out." }
@@ -328,11 +329,6 @@ class AppVm : ViewModel() {
 
 class MainActivity : ComponentActivity() {
     private val vm: AppVm by viewModels()
-
-    override fun onResume() {
-        super.onResume()
-        AlarmService.stop(this)
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
