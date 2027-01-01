@@ -19,6 +19,13 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Loud alarm: rings and vibrates until the officer acts (clock in / break), opens the app, taps Stop, only after the officer punches (or a 30 minute safety limit). */
 class AlarmService : Service() {
@@ -26,12 +33,15 @@ class AlarmService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
     private val autoStop = Runnable { stopSelf() }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var watch: Job? = null
 
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val title = intent?.getStringExtra("title") ?: "Rosterk"
         val body = intent?.getStringExtra("body") ?: ""
+        val tag = intent?.getStringExtra("tag") ?: ""
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CH, "Rosterk alarm", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null); enableVibration(false); description = "Alarm that rings until you act" })
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -44,6 +54,18 @@ class AlarmService : Service() {
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) else startForeground(ID, n)
         } catch (e: Throwable) { stopSelf(); return START_NOT_STICKY }
         ring()
+        watch?.cancel()
+        watch = scope.launch {
+            /* ask the server every 15 s whether the reason for the alarm is still there; it stops by itself when it is gone */
+            delay(10_000)
+            while (true) {
+                try {
+                    val j = Api.call("GET", "/api/clock/alarm?tag=" + java.net.URLEncoder.encode(tag, "UTF-8"), null, quiet401 = true)
+                    if (!j.optBoolean("ring", true)) { handler.post { stopSelf() }; break }
+                } catch (e: ApiError) { if (e.status == 401) { handler.post { stopSelf() }; break } } catch (e: Throwable) { }
+                delay(15_000)
+            }
+        }
         handler.removeCallbacks(autoStop); handler.postDelayed(autoStop, 30 * 60 * 1000L)
         return START_NOT_STICKY
     }
@@ -69,6 +91,7 @@ class AlarmService : Service() {
     }
 
     override fun onDestroy() {
+        watch?.cancel(); scope.cancel()
         handler.removeCallbacks(autoStop)
         try { player?.stop(); player?.release() } catch (e: Throwable) { }
         player = null
@@ -82,8 +105,8 @@ class AlarmService : Service() {
         const val CH = "rosterk_alarm"
         const val ID = 4401
         const val ACTION_STOP = "com.rosterk.app.STOP_ALARM"
-        fun start(ctx: Context, title: String, body: String) {
-            val i = Intent(ctx, AlarmService::class.java).putExtra("title", title).putExtra("body", body)
+        fun start(ctx: Context, title: String, body: String, tag: String = "") {
+            val i = Intent(ctx, AlarmService::class.java).putExtra("title", title).putExtra("body", body).putExtra("tag", tag)
             try { if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i) } catch (e: Throwable) { Push.show(ctx, title, body, "rk-alarm", true) }
         }
         fun stop(ctx: Context) { try { ctx.stopService(Intent(ctx, AlarmService::class.java)) } catch (e: Throwable) { } }

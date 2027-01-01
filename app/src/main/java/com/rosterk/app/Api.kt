@@ -70,6 +70,15 @@ object Api {
 
     fun clearSession() { session = "" }
 
+    /** Raw bytes of a picture (for example the profile photo). Null when there is none. */
+    suspend fun bytes(path: String): ByteArray? = withContext(Dispatchers.IO) {
+        try {
+            val b = Request.Builder().url(BASE + path).header("X-Requested-With", "hr")
+            if (session.isNotEmpty()) b.header("Cookie", "hr_session=$session")
+            client.newCall(b.build()).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
+        } catch (e: Throwable) { null }
+    }
+
     suspend fun call(method: String, path: String, body: JSONObject? = null, quiet401: Boolean = false): JSONObject =
         withContext(Dispatchers.IO) {
             val json = "application/json".toMediaType()

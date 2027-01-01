@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
- * Runs only while the employee is clocked in (started from the app). Every ~2 minutes it sends the phone's
+ * Runs only while the employee is clocked in (started from the app). Every ~40 seconds it sends the phone's
  * position to the server so managers are told when the employee leaves the work site. Stops by itself on clock out.
  */
 class GeoService : Service() {
@@ -81,7 +81,7 @@ class GeoService : Service() {
             } catch (e: ApiError) {
                 if (e.status == 401) { stopSelf(); return }
             }
-            delay(115_000)
+            delay(40_000)
         }
     }
 

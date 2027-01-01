@@ -133,6 +133,7 @@ class AppVm : ViewModel() {
     var wsName by mutableStateOf(Api.workspaceName)
     var choose by mutableStateOf<List<Pair<String, String>>?>(null)
     var showSwitch by mutableStateOf(false)
+    var showProfile by mutableStateOf(false)
     var askPw by mutableStateOf<Pair<String, String>?>(null)
     private var pendUser = ""; private var pendPw = ""
     private var pendCo: Pair<String, String>? = null
@@ -517,6 +518,8 @@ private fun HomeScreen(vm: AppVm) {
         )
     }
 
+    if (vm.showProfile) ProfileDialog { vm.showProfile = false }
+
     if (vm.showSwitch) {
         AlertDialog(
             onDismissRequest = { vm.showSwitch = false },
@@ -642,6 +645,7 @@ private fun HomeScreen(vm: AppVm) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 NavBtn(5, ICON_MORE, "More") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Profile") }, onClick = { menu = false; vm.showProfile = true })
                     DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = false; vm.refreshAsync(ctx) })
                     if (Api.workspaces.size > 1) DropdownMenuItem(text = { Text("Change workspace") }, onClick = { menu = false; vm.showSwitch = true })
                     DropdownMenuItem(text = { Text("Sign out") }, onClick = { menu = false; vm.logout(ctx) })

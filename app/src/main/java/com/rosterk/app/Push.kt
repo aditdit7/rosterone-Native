@@ -76,7 +76,7 @@ class RosterkMessaging : FirebaseMessagingService() {
     /** The app is open: Android does not draw the notification by itself, so draw it here. */
     override fun onMessageReceived(m: RemoteMessage) {
         when (m.data["type"]) {
-            "alarm" -> { AlarmService.start(this, m.data["title"] ?: "Rosterk", m.data["body"] ?: ""); return }
+            "alarm" -> { AlarmService.start(this, m.data["title"] ?: "Rosterk", m.data["body"] ?: "", m.data["tag"] ?: ""); return }
             "stop" -> { AlarmService.stop(this); return }
         }
         val n = m.notification ?: return
