@@ -230,6 +230,12 @@ class AppVm : ViewModel() {
     private var ctxRef: Context? = null
     private suspend fun refreshAsyncNow() { ctxRef?.let { refresh(it) } }
 
+    fun dismissNotice(ctx: Context, id: String) {
+        viewModelScope.launch {
+            try { Api.call("POST", "/api/clock/notice", JSONObject().put("id", id)); refresh(ctx) } catch (e: ApiError) { msg = e.message ?: "Could not clear." }
+        }
+    }
+
     fun confirmShift(ctx: Context, id: String) {
         viewModelScope.launch {
             busy = true; msg = ""
@@ -385,7 +391,10 @@ private fun LoginScreen(vm: AppVm) {
         Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        Text("Rosterk", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = NAVY)
+        Skyline(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(16.dp))) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { RosterkLogo(68.dp) }
+        }
+        Spacer(Modifier.height(10.dp))
         Text("Employee time clock", color = Color(0xFF5D677A))
         Spacer(Modifier.height(24.dp))
         val ch = vm.choose
@@ -591,18 +600,14 @@ private fun HomeScreen(vm: AppVm) {
     )
 
     Column(Modifier.fillMaxSize().background(PAGE)) {
-        Column(Modifier.fillMaxWidth().background(BLUE).statusBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(54.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(36.dp).background(Color.White, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-                    Text("RK", color = NAVY, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
-                }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "Rosterk",
-                    color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f)
-                )
+        Skyline(Modifier.fillMaxWidth()) {
+          Column(Modifier.fillMaxWidth().statusBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(60.dp), verticalAlignment = Alignment.CenterVertically) {
+                RosterkLogo(42.dp)
+                Spacer(Modifier.weight(1f))
                 TextButton(onClick = { vm.refreshAsync(ctx) }) { Text("Refresh", color = Color.White, fontSize = 14.sp) }
             }
+          }
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)) {
             if (me == null) {
@@ -877,6 +882,7 @@ private fun AlertsTab(vm: AppVm, me: JSONObject) {
         WhiteCard(Modifier.padding(vertical = 4.dp), border = Color(0xFFF0A8A8)) {
             Text(n.optString("text"), color = INK)
             Text(fmtDayTime(n.optString("at")), color = MUTED, fontSize = 12.sp)
+            TextButton(onClick = { vm.dismissNotice(ctx, n.optString("id")) }) { Text("OK, clear") }
         }
     }
     if (toConfirm.isNotEmpty()) {
